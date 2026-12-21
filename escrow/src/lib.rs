@@ -438,6 +438,10 @@ pub const MAX_STATE_SNAPSHOTS: u32 = 16;
 /// Pending legal-hold proposals expire one hour after admin authorization.
 pub const LEGAL_HOLD_PROPOSAL_TTL_SECS: u64 = 3_600;
 
+/// Pending admin proposals expire 24 hours after the current admin nominates a successor.
+/// Stale proposals are rejected on [`LiquifactEscrow::accept_admin`] attempt.
+pub const ADMIN_PROPOSAL_TTL_SECS: u64 = 24 * 60 * 60; // 86_400 seconds
+
 /// Contract limit constants exposed via the [`LiquifactEscrow::get_limits`] getter.
 ///
 /// This struct bundles all public limit constants that clients need to know to build valid
@@ -891,6 +895,11 @@ pub enum DataKey {
     /// Proposed successor admin waiting for [`LiquifactEscrow::accept_admin`].
     /// Absent ⇒ no pending handover. Cleared after successful acceptance.
     PendingAdmin,
+    /// Ledger timestamp at which the pending admin proposal expires.
+    /// Absent ⇒ no pending proposal. Cleared after successful acceptance or expiry.
+    /// Set together with [`DataKey::PendingAdmin`] by [`LiquifactEscrow::propose_admin`].
+    /// Stale proposals are rejected on [`LiquifactEscrow::accept_admin`] attempt.
+    PendingAdminExpiresAt,
     /// Count of distinct investor addresses that have a non-zero [`DataKey::InvestorContribution`].
     /// Written as `0` at init; incremented once per new investor in `fund_impl`.
     UniqueFunderCount,
@@ -1602,6 +1611,16 @@ impl ErrorDiagnostic {
             context: Some(String::from_str(env, context)),
         }
     }
+}
+
+/// Pending admin proposal details: address and expiry timestamp.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingAdminInfo {
+    /// Address nominated as the successor admin.
+    pub pending_admin: Address,
+    /// Ledger timestamp at which the proposal expires if not accepted.
+    pub expires_at: u64,
 }
 
 /// Wraps an [`ErrorDiagnostic`] for publication, emitted by entrypoints that fail with a
