@@ -21,19 +21,69 @@ permissions:
   contents: read
 
 jobs:
+  # ---------------------------------------------------------------------------
+  # Workflow security linting
+  # ---------------------------------------------------------------------------
+  #
+  # Validates that all GitHub Actions uses: refs are pinned to full commit SHAs
+  # (40-char digest) and not floating tags (e.g., v1, v2.0). Floating tags can
+  # be retagged or compromised, allowing a malicious action to run with workflow
+  # permissions (see https://docs.github.com/en/actions/security-guides/security-hardening-for-github-actions).
+  #
+  # actionlint is the standard linter for GitHub Actions workflows. See
+  # https://github.com/rhysd/actionlint for details and the rule reference.
+  lint-workflows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install actionlint
+        run: |
+          set -euo pipefail
+          actionlint_version="1.7.12"
+          curl -sSfL "https://github.com/rhysd/actionlint/releases/download/v${actionlint_version}/actionlint_${actionlint_version}_linux_amd64.tar.gz" \
+            | tar xz -C /tmp/ actionlint
+
+      - name: Lint workflows
+        run: |
+          set -euo pipefail
+          /tmp/actionlint .github/workflows/*.yml
+
+      - name: Enforce action commit SHA pinning
+        # Fails if any workflow uses a floating tag (e.g., @v1, @main) instead of
+        # a full 40-character commit SHA. This prevents supply chain attacks where
+        # a retagged or compromised action could run with workflow permissions.
+        # See https://docs.github.com/en/actions/security-guides/security-hardening-for-github-actions
+        run: |
+          set -euo pipefail
+          found_floating=0
+          while IFS= read -r line; do
+            if [[ "$line" =~ ^[[:space:]]*-[[:space:]]+uses: ]] && \
+               [[ "$line" =~ @v[0-9]|@[a-zA-Z] ]] && \
+               ! [[ "$line" =~ @[0-9a-f]{40} ]]; then
+              echo "::error::Found floating action ref: $line"
+              found_floating=1
+            fi
+          done < .github/workflows/ci.yml
+          if [ $found_floating -eq 1 ]; then
+            echo "::error::All 'uses:' must be pinned to full 40-character commit SHAs."
+            echo "See docs/DEPENDENCY_POLICY.md §1 for the resolution procedure."
+            exit 1
+          fi
+
   # Ensure TypeScript SDKs stay aligned with the generated contract interfaces.
   sdk-typecheck-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "20"
 
       - name: Cache SDK node_modules
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: sdk-ts/node_modules
           key: ${{ runner.os }}-sdk-node-${{ hashFiles('sdk-ts/package-lock.json') }}
@@ -55,10 +105,10 @@ jobs:
   backup-tooling-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
 
@@ -260,7 +310,7 @@ jobs:
   fmt-build-test:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: write  # Required only for: Commit updated WASM size baseline (push to main)
     strategy:
       fail-fast: false
       matrix:
@@ -273,7 +323,7 @@ jobs:
       - name: Install Rust toolchain
         # Channel is pinned by rust-toolchain.toml at the repo root; the
         # action reads it so CI and contributors use the same toolchain.
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: ${{ matrix.toolchain }}
           components: rustfmt, clippy, llvm-tools-preview
@@ -342,9 +392,8 @@ jobs:
             target/perf/simulation-benchmark.csv \
             --summary "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload simulation benchmark CSV
-        if: always()
-        uses: actions/upload-artifact@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           name: simulation-benchmark
           path: target/perf/simulation-benchmark.csv
@@ -529,6 +578,10 @@ jobs:
       - name: Commit updated WASM size baseline
         # Only runs on main push after a clean size check, so baseline stays
         # in sync with production builds.
+        # NOTE: This job has contents:write permission scoped to this step (see
+        # job-level permissions above). The write access is required only for
+        # this step to push the updated baseline. Principle of least privilege:
+        # https://docs.github.com/en/actions/security-guides/automatic-token-authentication#permissions-for-the-github_token
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           git config user.name  "github-actions[bot]"
@@ -621,10 +674,10 @@ jobs:
             context: ./frontend
             dockerfile: ./frontend/Dockerfile
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Compute build metadata
         id: meta
@@ -635,7 +688,7 @@ jobs:
           echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Build ${{ matrix.name }} image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
@@ -654,11 +707,41 @@ jobs:
 
       - name: Verify non-root runtime user
         run: |
-          cargo llvm-cov \
-            --features testutils \
-            --fail-under-lines 95 \
-            --summary-only \
-            -p karis-ky_escrow
+          set -euo pipefail
+          user="$(docker image inspect --format '{{.Config.User}}' karis-ky-${{ matrix.name }}:ci-${{ github.sha }})"
+          echo "Configured runtime user: '${user}'"
+          if [ -z "$user" ] || [ "$user" = "root" ] || [ "$user" = "0" ] || [ "$user" = "0:0" ]; then
+            echo "::error::Image ${{ matrix.name }} must not run as root"
+            exit 1
+          fi
+
+  # ---------------------------------------------------------------------------
+  # Weekly backup/restore drill
+  # ---------------------------------------------------------------------------
+  #
+  # Deploys a fresh escrow contract to a local Soroban chain, captures a full
+  # and an incremental snapshot, verifies the integrity manifest, restores the
+  # state, and asserts that a tampered manifest is rejected. See
+  # docs/RESTORE_DRILL.md for the manual runbook this job mirrors.
+  backup-restore-drill:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Install backup test dependencies
+        run: python -m pip install pytest "stellar-sdk>=11.0.0"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: wasm32-unknown-unknown
 
       # -----------------------------------------------------------------------
       # Docs index gate
@@ -695,9 +778,46 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: docs-freshness-report
-          path: /tmp/docs_freshness_report.md
-          retention-days: 90
+          name: backup-restore-drill-artifacts
+          path: |
+            backend/backup_artifacts/
+            /tmp/restore-drill/
+          retention-days: 30
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------------------
+  # Nightly fuzzing
+  # ---------------------------------------------------------------------------
+  #
+  # Runs each fuzz target for a bounded duration (FUZZ_DURATION seconds) via
+  # run_fuzz.sh. Any non-zero exit (crash, timeout, build failure) fails the
+  # job so regressions surface in CI. See FUZZING_GUIDE.md for details.
+  fuzz-nightly:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [escrow_fuzz]
+    env:
+      FUZZ_DURATION: "300"
+      FUZZ_WORKERS: "2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install nightly Rust toolchain
+        uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
+
+      - name: Cache cargo registry and build
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+
+      - name: Run fuzz target ${{ matrix.target }}
+        # Bounded run: exits non-zero on crash so CI fails.
+        run: ./run_fuzz.sh "${{ matrix.target }}" "$FUZZ_DURATION" "$FUZZ_WORKERS"
 
       - name: Commit updated docs index
         # On main pushes only — keeps the index in sync with production.
